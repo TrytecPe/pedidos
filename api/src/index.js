@@ -2,13 +2,16 @@
    Un "Durable Object" por restaurante: guarda su carta, mesas y pedidos
    (base de datos SQLite de Cloudflare) y avisa al instante a todas las
    pantallas conectadas (celulares de las mesas, cocina, barra, caja).
+   Otro "Durable Object" (Registro) es el panel del dueño de Trytec: solo él
+   crea, pausa y cambia la contraseña de cada restaurante.
 
-   GET  /r/:id/estado   → estado completo
+   Restaurante:
+   GET  /r/:id/estado   → estado (cliente: solo su mesa · personal: todo)
    POST /r/:id/accion   → { tipo, ... } aplica un cambio y lo reparte
    GET  /r/:id/ws       → WebSocket: recibe el estado cada vez que cambia
-   POST /r/:id/auth     → contraseña del personal (crear, entrar, salir, cambiar)
-   El cliente (sin contraseña) solo ve la carta y los pedidos de su mesa,
-   y solo puede enviar pedidos y llamar al mozo o pedir la cuenta.
+   POST /r/:id/auth     → personal: entrar, salir, cambiar contraseña
+   Administrador (Trytec), con la clave secreta ADMIN_CLAVE:
+   POST /admin/:accion  → entrar, salir, lista, crear, clave, activo, borrar
 */
 import { DurableObject } from "cloudflare:workers";
 
@@ -23,6 +26,7 @@ export default {
   async fetch(req, env) {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
     const url = new URL(req.url);
+    if (/^\/admin\/[a-z]+$/.test(url.pathname)) return env.REGISTRO.get(env.REGISTRO.idFromName("registro")).fetch(req);
     const m = url.pathname.match(/^\/r\/([a-z0-9-]{2,40})\/(estado|accion|ws|auth)$/);
     if (!m) return json({ ok: true, servicio: "Trytec Pedidos" });
     const stub = env.RESTAURANTE.get(env.RESTAURANTE.idFromName(m[1]));
@@ -32,10 +36,11 @@ export default {
 
 const ESTADOS = ["nuevo", "prep", "listo", "entregado"];
 
-const INICIAL = () => ({
-  local: { nombre: "La Ola Cevichería", sub: "Cocina marina · Miraflores", iniciales: "LO", color: "#0B1530" },
-  mesas: 12,
-  carta: [
+const iniciales = nombre => nombre.replace(/^(la|el|los|las)\s+/i, "").split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase() || "R";
+const INICIAL = (nombre = "Restaurante", sub = "", mesas = 10, ejemplo = false) => ({
+  local: { nombre, sub, iniciales: iniciales(nombre), color: "#0B1530" },
+  mesas,
+  carta: !ejemplo ? [] : [
     { id: "e1", cat: "Entradas", n: "Leche de tigre", d: "Clásica, con chicharrón de pota", p: 18, dest: "cocina" },
     { id: "e2", cat: "Entradas", n: "Causa limeña", d: "Rellena de pollo y palta", p: 22, dest: "cocina" },
     { id: "e3", cat: "Entradas", n: "Choritos a la chalaca", d: "Media docena", p: 24, dest: "cocina" },
@@ -111,6 +116,10 @@ export class Restaurante extends DurableObject {
 
   async fetch(req) {
     const url = new URL(req.url);
+    if (url.pathname.startsWith("/interno/")) return this.interno(url.pathname.slice(9), await req.json().catch(() => ({})));
+    const meta = await this.auth();
+    if (!meta.creado) return json({ error: "Este restaurante no existe", codigo: "no-existe" }, 404);
+    if (meta.activo === false) return json({ error: "El servicio de este restaurante está pausado", codigo: "pausado" }, 403);
     const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
     const staff = await this.esPersonal(token);
     const mesa = String(parseInt(url.searchParams.get("mesa")) || 0);
@@ -157,18 +166,8 @@ export class Restaurante extends DurableObject {
 
     if (a.tipo === "estado") return json({ tieneClave: !!au.hash, personal: staff });
 
-    if (a.tipo === "crear") {
-      if (au.hash) return json({ error: "Este restaurante ya tiene contraseña" }, 403);
-      const clave = String(a.clave || "");
-      if (clave.length < 6) return json({ error: "Usa al menos 6 caracteres" }, 400);
-      au.salt = aleatorio(16); au.hash = await hashClave(clave, au.salt);
-      const t = aleatorio(24); au.sesiones = { [t]: ahora + DIAS_SESION * 864e5 };
-      await this.ctx.storage.put("auth", au);
-      return json({ ok: true, token: t });
-    }
-
     if (a.tipo === "entrar") {
-      if (!au.hash) return json({ error: "Aún no hay contraseña" }, 400);
+      if (!au.hash) return json({ error: "Este restaurante aún no tiene contraseña. Pídela a Trytec" }, 400);
       if (au.bloqueo && au.bloqueo > ahora) return json({ error: `Demasiados intentos. Prueba en ${Math.ceil((au.bloqueo - ahora) / 60000)} min` }, 429);
       const ok = iguales(await hashClave(String(a.clave || ""), au.salt), au.hash);
       if (!ok) {
@@ -203,8 +202,130 @@ export class Restaurante extends DurableObject {
     return json({ error: "Acción desconocida" }, 400);
   }
 
+  /* solo lo llama el Registro (no hay ruta pública que llegue aquí) */
+  async interno(que, a) {
+    const au = await this.auth();
+    const cerrarPersonal = (code, motivo) => { for (const ws of this.ctx.getWebSockets()) { const q = ws.deserializeAttachment() || {}; if (q.staff) try { ws.close(code, motivo); } catch {} } };
+    if (que === "crear") {
+      if (au.creado) return json({ error: "Ese restaurante ya existe" }, 409);
+      au.creado = Date.now(); au.activo = true;
+      au.salt = aleatorio(16); au.hash = await hashClave(String(a.clave), au.salt); au.sesiones = {};
+      await this.ctx.storage.put("db", INICIAL(a.nombre, a.sub, a.mesas, !!a.ejemplo));
+      await this.ctx.storage.put("auth", au);
+      return json({ ok: true });
+    }
+    if (!au.creado) return json({ error: "Ese restaurante no existe" }, 404);
+    if (que === "resumen") {
+      const db = await this.estado();
+      return json({ nombre: db.local.nombre, mesas: db.mesas, platos: db.carta.length, activo: au.activo !== false,
+        abiertas: new Set(db.pedidos.filter(p => !p.cobrado).map(p => p.mesa)).size,
+        pedidosHoy: db.pedidos.length, cobrado: db.cobrado, sesiones: Object.values(au.sesiones || {}).filter(e => e > Date.now()).length });
+    }
+    if (que === "clave") {
+      au.salt = aleatorio(16); au.hash = await hashClave(String(a.clave), au.salt); au.sesiones = {}; au.fallos = 0; au.bloqueo = 0;
+      await this.ctx.storage.put("auth", au);
+      cerrarPersonal(4001, "Contraseña cambiada");
+      return json({ ok: true });
+    }
+    if (que === "activo") {
+      au.activo = !!a.activo; await this.ctx.storage.put("auth", au);
+      if (!au.activo) for (const ws of this.ctx.getWebSockets()) try { ws.close(4003, "Pausado"); } catch {}
+      return json({ ok: true });
+    }
+    if (que === "borrar") {
+      for (const ws of this.ctx.getWebSockets()) try { ws.close(4004, "Borrado"); } catch {}
+      await this.ctx.storage.deleteAll();
+      return json({ ok: true });
+    }
+    return json({ error: "Acción interna desconocida" }, 400);
+  }
+
   webSocketMessage(ws, m) { if (m === "ping") ws.send("pong"); }
   webSocketClose(ws, code) { try { ws.close(code, "fin"); } catch {} }
+}
+
+/* =========================================================
+   REGISTRO: panel del dueño de Trytec
+   ========================================================= */
+export class Registro extends DurableObject {
+  async datos() { return (await this.ctx.storage.get("reg")) || { restaurantes: {}, sesiones: {} }; }
+  local(id) { return this.env.RESTAURANTE.get(this.env.RESTAURANTE.idFromName(id)); }
+  async llamar(id, que, cuerpo = {}) {
+    const r = await this.local(id).fetch("https://interno/interno/" + que, { method: "POST", body: JSON.stringify(cuerpo) });
+    return { ok: r.ok, status: r.status, ...(await r.json()) };
+  }
+
+  async fetch(req) {
+    if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
+    const que = new URL(req.url).pathname.split("/")[2];
+    const a = await req.json().catch(() => ({}));
+    const reg = await this.datos();
+    const ahora = Date.now();
+    for (const [t, e] of Object.entries(reg.sesiones)) if (e < ahora) delete reg.sesiones[t];
+
+    if (que === "entrar") {
+      const clave = this.env.ADMIN_CLAVE;
+      if (!clave) return json({ error: "Falta configurar la clave de administrador en Cloudflare" }, 503);
+      if (reg.bloqueo && reg.bloqueo > ahora) return json({ error: `Demasiados intentos. Prueba en ${Math.ceil((reg.bloqueo - ahora) / 60000)} min` }, 429);
+      const h = async t => b64(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)));
+      if (!iguales(await h(String(a.clave || "")), await h(clave))) {
+        reg.fallos = (reg.fallos || 0) + 1;
+        if (reg.fallos >= 5) { reg.bloqueo = ahora + 15 * 60000; reg.fallos = 0; }
+        await this.ctx.storage.put("reg", reg);
+        return json({ error: "Clave incorrecta" }, 401);
+      }
+      reg.fallos = 0; reg.bloqueo = 0;
+      const t = aleatorio(32); reg.sesiones[t] = ahora + 7 * 864e5;
+      await this.ctx.storage.put("reg", reg);
+      return json({ ok: true, token: t });
+    }
+
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
+    if (!token || !reg.sesiones[token]) return json({ error: "Sesión de administrador vencida" }, 401);
+
+    if (que === "salir") { delete reg.sesiones[token]; await this.ctx.storage.put("reg", reg); return json({ ok: true }); }
+
+    if (que === "lista") {
+      const ids = Object.keys(reg.restaurantes);
+      const res = await Promise.all(ids.map(async id => ({ ...reg.restaurantes[id], ...(await this.llamar(id, "resumen").catch(() => ({ error: "sin respuesta" }))) })));
+      return json({ ok: true, restaurantes: res.sort((x, y) => y.creado - x.creado) });
+    }
+
+    if (que === "crear") {
+      const id = String(a.id || "").toLowerCase();
+      const nombre = String(a.nombre || "").trim().slice(0, 50);
+      if (!/^[a-z0-9-]{3,40}$/.test(id)) return json({ error: "El código solo puede tener letras, números y guiones (3 a 40)" }, 400);
+      if (!nombre) return json({ error: "Falta el nombre del restaurante" }, 400);
+      if (String(a.clave || "").length < 6) return json({ error: "La contraseña del personal debe tener al menos 6 caracteres" }, 400);
+      if (reg.restaurantes[id]) return json({ error: "Ya existe un restaurante con ese código" }, 409);
+      const r = await this.llamar(id, "crear", { nombre, sub: String(a.sub || "").slice(0, 80), mesas: Math.min(60, Math.max(1, parseInt(a.mesas) || 10)), clave: String(a.clave), ejemplo: !!a.ejemplo });
+      if (!r.ok) return json({ error: r.error || "No se pudo crear" }, r.status || 400);
+      reg.restaurantes[id] = { id, nombre, creado: ahora, contacto: String(a.contacto || "").slice(0, 80) };
+      await this.ctx.storage.put("reg", reg);
+      return json({ ok: true, id });
+    }
+
+    const id = String(a.id || "");
+    if (!reg.restaurantes[id]) return json({ error: "Ese restaurante no existe" }, 404);
+
+    if (que === "clave") {
+      if (String(a.clave || "").length < 6) return json({ error: "La contraseña debe tener al menos 6 caracteres" }, 400);
+      const r = await this.llamar(id, "clave", { clave: String(a.clave) });
+      return json(r.ok ? { ok: true } : { error: r.error }, r.ok ? 200 : 400);
+    }
+    if (que === "activo") {
+      const r = await this.llamar(id, "activo", { activo: !!a.activo });
+      return json(r.ok ? { ok: true } : { error: r.error }, r.ok ? 200 : 400);
+    }
+    if (que === "borrar") {
+      if (a.confirmar !== id) return json({ error: "Escribe el código del restaurante para confirmar" }, 400);
+      await this.llamar(id, "borrar");
+      delete reg.restaurantes[id];
+      await this.ctx.storage.put("reg", reg);
+      return json({ ok: true });
+    }
+    return json({ error: "Acción desconocida" }, 400);
+  }
 }
 
 /* ---------- cambios permitidos ---------- */

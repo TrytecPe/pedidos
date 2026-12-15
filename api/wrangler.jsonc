@@ -3,8 +3,14 @@
   "main": "src/index.js",
   "compatibility_date": "2026-12-01",
   "durable_objects": {
-    "bindings": [{ "name": "RESTAURANTE", "class_name": "Restaurante" }]
+    "bindings": [
+      { "name": "RESTAURANTE", "class_name": "Restaurante" },
+      { "name": "REGISTRO", "class_name": "Registro" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Restaurante"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Restaurante"] },
+    { "tag": "v2", "new_sqlite_classes": ["Registro"] }
+  ],
   "observability": { "enabled": true }
 }

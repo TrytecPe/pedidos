@@ -12,11 +12,12 @@ const ESTADOS = ["nuevo", "prep", "listo", "entregado"];
 const ETIQ = { nuevo: "Recibido", prep: "Preparando", listo: "Listo", entregado: "En tu mesa" };
 
 /* ---------- servidor (Cloudflare) ---------- */
-const RESTAURANTE = new URLSearchParams(location.search).get("r") || "la-ola-cevicheria";
+const RESTAURANTE = (new URLSearchParams(location.search).get("r") || "").toLowerCase();
 const SERVIDOR = location.hostname === "localhost" ? "http://localhost:8787" : "https://trytec-pedidos-api.bahiadecuba.workers.dev";
 const API = SERVIDOR + "/r/" + RESTAURANTE;
 let DB = null;
 let conectado = false;
+let FALLO = null; // { codigo: "no-existe" | "pausado", error }
 function load() { return DB; }
 
 const TOKEN_KEY = KEY + "-sesion-" + API.split("/r/")[1];
@@ -41,7 +42,7 @@ async function accion(tipo, datos = {}) {
 
 let ws, espera = 1000, modoWs = "";
 function conectar() {
-  if (esPersonal() && !token) return;           // sin contraseña no se conecta al personal
+  if (!RESTAURANTE || (esPersonal() && !token)) return;           // sin contraseña no se conecta al personal
   modoWs = modo();
   try { ws = new WebSocket(API.replace(/^http/, "ws") + "/ws" + params()); } catch (e) { return reintentar(); }
   const este = ws;
@@ -55,18 +56,21 @@ function conectar() {
     if (este !== ws) return;
     conectado = false;
     if (ev.code === 4001) { aviso("La contraseña cambió. Ingresa de nuevo"); return sesionVencida(); }
+    if (ev.code === 4003 || ev.code === 4004) traer();
     reintentar();
   };
   ws.onerror = () => { try { este.close(); } catch (e) {} };
 }
-function reintentar() { setTimeout(() => { if (!conectado) conectar(); }, espera); espera = Math.min(espera * 2, 15000); }
+function reintentar() { setTimeout(() => { if (!conectado && !FALLO) conectar(); else if (FALLO) traer(); }, espera); espera = Math.min(espera * 2, 15000); }
 function reconectar() { DB = null; vistos = {}; conectado = false; const viejo = ws; ws = null; try { viejo?.close(); } catch (e) {} traer(); conectar(); }
 async function traer() {
-  if (esPersonal() && !token) return;
+  if (!RESTAURANTE || (esPersonal() && !token)) return;
   try {
     const r = await fetch(API + "/estado" + params(), { headers: cabeceras() });
     if (r.status === 401 && esPersonal()) return sesionVencida();
     const j = await r.json();
+    if (r.status === 404 || r.status === 403) { FALLO = j; DB = null; return render(); }
+    if (FALLO) { FALLO = null; render(); }
     if (j.db && (!DB || (j.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = j.db; revisarNuevos(primera); render(true); }
   } catch (e) {}
 }
@@ -82,8 +86,10 @@ async function revisarAuth() { authInfo = await pedirAuth({ tipo: "estado" }); r
 
 function vIngreso() {
   if (!authInfo) { revisarAuth(); return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; }
+  if (authInfo.codigo) { FALLO = authInfo; return vFallo(); }
+  if (authInfo.tieneClave === false) return vAviso("Aún no hay acceso", "Este restaurante todavía no tiene contraseña. Pídela a Trytec.");
   if (authInfo.tieneClave === undefined) return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC">${esc(authInfo.error || "No se pudo conectar")}<br><button class="btn primary" style="margin-top:16px" onclick="authInfo=null;render()">Reintentar</button></div></div>`;
-  const nueva = !authInfo.tieneClave;
+  const nueva = false;
   const campo = (id, ph, ac) => `<label class="fld"><span>${ph}</span><div class="fld-in">
       <input id="${id}" type="password" autocomplete="${ac}" placeholder="••••••" required ${nueva ? 'minlength="6"' : ""}>
       <button type="button" class="eye" aria-label="Mostrar contraseña" onclick="const i=this.previousElementSibling;i.type=i.type==='password'?'text':'password';this.classList.toggle('on')">${ic("ojo")}</button>
@@ -103,13 +109,24 @@ function vIngreso() {
     <div class="login-foot">${logo()}<span>Pedidos con un toque</span></div>
   </div>`;
 }
+function vAviso(titulo, texto, extra = "") {
+  return `<div class="night login-wrap"><div class="login-card" style="text-align:center">
+    <div class="login-ic" style="margin:0 auto 18px">${SIMBOLO}</div>
+    <h2>${titulo}</h2><p style="margin-bottom:${extra ? "18px" : "0"}">${texto}</p>${extra}
+  </div><div class="login-foot">${logo()}<span>Pedidos con un toque</span></div></div>`;
+}
+function vFallo() {
+  return FALLO.codigo === "pausado"
+    ? vAviso("Servicio pausado", "Por ahora este restaurante no está recibiendo pedidos por aquí. Pide la carta al mozo.")
+    : vAviso("Restaurante no encontrado", "Este link no corresponde a ningún restaurante. Revisa el sticker o pide ayuda al mozo.");
+}
 async function ingresar(nueva) {
   const clave = document.getElementById("clave").value;
   const err = document.getElementById("err");
   if (nueva && clave !== document.getElementById("clave2").value) { err.textContent = "Las contraseñas no coinciden"; return; }
   err.textContent = "Revisando…";
-  const r = await pedirAuth({ tipo: nueva ? "crear" : "entrar", clave });
-  if (!r.ok || !r.token) { err.textContent = r.error || "No se pudo entrar"; if (r.error?.includes("ya tiene")) { authInfo = null; render(); } return; }
+  const r = await pedirAuth({ tipo: "entrar", clave });
+  if (!r.ok || !r.token) { err.textContent = r.error || "No se pudo entrar"; return; }
   token = r.token; localStorage.setItem(TOKEN_KEY, token); authInfo = null;
   reconectar(); render();
 }
@@ -223,6 +240,7 @@ function vMesa(db, mesa) {
     ${mios.length ? `<div class="c-status"><h4>Tus pedidos</h4>${mios.map(tarjetaCliente).join("")}</div>
       <div class="c-total"><span>Tu cuenta hasta ahora</span><b>${soles(cuenta)}</b></div>` : ""}
 
+    ${categorias.length ? "" : `<div class="c-status"><div class="ord" style="text-align:center;color:var(--grafito)">La carta se está preparando. Pide al mozo por ahora.</div></div>`}
     <div class="c-tabs">${categorias.map(c => `<button class="${c === catActiva ? "on" : ""}" onclick="irCat('${esc(c)}')">${esc(c)}</button>`).join("")}</div>
 
     ${categorias.map(c => `
@@ -539,6 +557,8 @@ function render(desdeOtraPestana) {
   const app = document.getElementById("app");
   if (document.querySelector(".sheet-bg")) return;
   if (desdeOtraPestana && document.activeElement?.matches("input,textarea,select")) return;
+  if (!RESTAURANTE) { app.innerHTML = vAviso("Trytec Pedidos", "Acerca tu celular al sticker de tu mesa para ver la carta y pedir."); document.body.style.background = "#070D1F"; document.title = "Trytec Pedidos"; return; }
+  if (FALLO) { app.innerHTML = vFallo(); document.body.style.background = "#070D1F"; return; }
   if (esPersonal() && !token) { app.innerHTML = vIngreso(); document.body.style.background = "#070D1F"; document.title = "Ingreso del personal"; return; }
   const db = load();
   if (!db) { app.innerHTML = `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; return; }
