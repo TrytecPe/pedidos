@@ -338,3 +338,25 @@ textarea.obs:focus{outline:none;border-color:var(--azul);box-shadow:0 0 0 3px co
 /* Hoja de nombre */
 .name-in{width:100%;border:1px solid #D3D8E4;border-radius:14px;padding:14px;font-size:16px;background:#fff;margin:6px 0 14px}
 .name-in:focus{outline:none;border-color:var(--azul);box-shadow:0 0 0 3px color-mix(in srgb,var(--azul) 18%,transparent)}
+
+/* ---------- Ingreso del personal ---------- */
+.login-wrap{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:32px 20px}
+.login-card{position:relative;z-index:1;width:100%;max-width:400px;background:var(--vidrio);backdrop-filter:blur(16px) saturate(150%);-webkit-backdrop-filter:blur(16px) saturate(150%);border:1px solid var(--linea);border-radius:28px;padding:30px 26px 22px;box-shadow:0 30px 80px rgba(0,0,0,.35)}
+.login-ic{width:52px;height:52px;margin-bottom:18px}
+.login-ic svg{width:52px;height:52px}
+.login-card h2{color:#fff;font-size:26px;line-height:1.1;margin:10px 0 8px}
+.login-card > p{color:var(--texto-2);font-size:14px;margin-bottom:22px}
+.fld{display:block;margin-bottom:14px}
+.fld > span{display:block;font-size:13px;font-weight:600;color:var(--texto);margin-bottom:6px}
+.fld-in{display:flex;align-items:center;background:rgba(7,13,31,.7);border:1px solid rgba(160,180,255,.22);border-radius:14px;transition:border-color .15s,box-shadow .15s}
+.fld-in:focus-within{border-color:var(--azul);box-shadow:0 0 0 3px rgba(46,91,255,.25)}
+.fld-in input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font-size:16px;padding:14px 16px;letter-spacing:.04em}
+.fld-in input::placeholder{color:#5B6478}
+.eye{width:44px;height:44px;display:grid;place-items:center;color:var(--texto-2);border-radius:12px;margin-right:4px}
+.eye:hover,.eye.on{color:var(--lima)}
+.login-err{color:#FFB4A8;font-size:13px;min-height:20px;margin:2px 0 10px}
+.login-back{color:var(--texto-2)!important;margin-top:4px}
+.login-back:hover{color:#fff!important}
+.login-foot{position:relative;z-index:1;display:flex;align-items:center;gap:10px;color:var(--texto-2);font-size:13px}
+.login-foot .tt-logo{color:#fff;font-size:18px}
+.login-foot .tt-logo svg{width:24px;height:24px}

@@ -84,17 +84,24 @@ function vIngreso() {
   if (!authInfo) { revisarAuth(); return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; }
   if (authInfo.tieneClave === undefined) return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC">${esc(authInfo.error || "No se pudo conectar")}<br><button class="btn primary" style="margin-top:16px" onclick="authInfo=null;render()">Reintentar</button></div></div>`;
   const nueva = !authInfo.tieneClave;
-  return `<div class="night" style="display:grid;place-items:center;padding:24px">
-    <form class="tap login" onsubmit="event.preventDefault();ingresar(${nueva})" style="width:100%;max-width:380px;position:relative;z-index:1">
-      <div style="margin-bottom:22px">${logo("Personal")}</div>
-      <h3>${nueva ? "Crea la contraseña del personal" : "Ingreso del personal"}</h3>
-      <p>${nueva ? "Es la que usarán cocina, barra y caja. Mínimo 6 caracteres." : "Cocina, barra, caja y carta."}</p>
-      <input class="name-in" id="clave" type="password" autocomplete="${nueva ? "new-password" : "current-password"}" placeholder="Contraseña" required minlength="${nueva ? 6 : 1}">
-      ${nueva ? `<input class="name-in" id="clave2" type="password" autocomplete="new-password" placeholder="Repite la contraseña" required minlength="6">` : ""}
-      <p id="err" style="color:#FFB4A8;min-height:20px;margin:0 0 10px"></p>
+  const campo = (id, ph, ac) => `<label class="fld"><span>${ph}</span><div class="fld-in">
+      <input id="${id}" type="password" autocomplete="${ac}" placeholder="••••••" required ${nueva ? 'minlength="6"' : ""}>
+      <button type="button" class="eye" aria-label="Mostrar contraseña" onclick="const i=this.previousElementSibling;i.type=i.type==='password'?'text':'password';this.classList.toggle('on')">${ic("ojo")}</button>
+    </div></label>`;
+  return `<div class="night login-wrap">
+    <form class="login-card" onsubmit="event.preventDefault();ingresar(${nueva})">
+      <div class="login-ic">${SIMBOLO}</div>
+      <span class="eyebrow">${esc(DB?.local?.nombre || "Personal del restaurante")}</span>
+      <h2>${nueva ? "Crea la contraseña del personal" : "Ingreso del personal"}</h2>
+      <p>${nueva ? "La usarán cocina, barra y caja para entrar. Mínimo 6 caracteres." : "Cocina, barra, caja y carta."}</p>
+      ${campo("clave", "Contraseña", nueva ? "new-password" : "current-password")}
+      ${nueva ? campo("clave2", "Repite la contraseña", "new-password") : ""}
+      <p id="err" class="login-err" role="alert"></p>
       <button class="btn primary big" type="submit">${nueva ? "Guardar y entrar" : "Entrar"}</button>
-      <button class="btn ghost big" type="button" onclick="go('')" style="color:#A9B3CC">Volver</button>
-    </form></div>`;
+      <button class="btn ghost big login-back" type="button" onclick="go('')">Volver</button>
+    </form>
+    <div class="login-foot">${logo()}<span>Pedidos con un toque</span></div>
+  </div>`;
 }
 async function ingresar(nueva) {
   const clave = document.getElementById("clave").value;
@@ -148,6 +155,7 @@ const I = {
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
   play: '<path d="M7 4l13 8-13 8z"/>',
+  ojo: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   salir: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
 };
 const ic = (n, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24">${I[n]}</svg>`;
