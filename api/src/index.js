@@ -6,13 +6,16 @@
    GET  /r/:id/estado   → estado completo
    POST /r/:id/accion   → { tipo, ... } aplica un cambio y lo reparte
    GET  /r/:id/ws       → WebSocket: recibe el estado cada vez que cambia
+   POST /r/:id/auth     → contraseña del personal (crear, entrar, salir, cambiar)
+   El cliente (sin contraseña) solo ve la carta y los pedidos de su mesa,
+   y solo puede enviar pedidos y llamar al mozo o pedir la cuenta.
 */
 import { DurableObject } from "cloudflare:workers";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...CORS } });
 
@@ -20,7 +23,7 @@ export default {
   async fetch(req, env) {
     if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
     const url = new URL(req.url);
-    const m = url.pathname.match(/^\/r\/([a-z0-9-]{2,40})\/(estado|accion|ws)$/);
+    const m = url.pathname.match(/^\/r\/([a-z0-9-]{2,40})\/(estado|accion|ws|auth)$/);
     if (!m) return json({ ok: true, servicio: "Trytec Pedidos" });
     const stub = env.RESTAURANTE.get(env.RESTAURANTE.idFromName(m[1]));
     return stub.fetch(req);
@@ -64,6 +67,27 @@ function hoy() { return new Date(Date.now() - 5 * 3600e3).toISOString().slice(0,
 const txt = (s, max) => String(s ?? "").trim().slice(0, max);
 const num = (v, min, max) => Math.min(max, Math.max(min, Number(v) || 0));
 
+/* ---------- contraseña del personal ---------- */
+const PUBLICAS = ["enviar", "llamar"];          // lo único que puede hacer un cliente sin contraseña
+const DIAS_SESION = 30;
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const aleatorio = n => b64(crypto.getRandomValues(new Uint8Array(n)).buffer).replace(/[+/=]/g, "");
+async function hashClave(clave, salt) {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(clave), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: new TextEncoder().encode(salt), iterations: 100000 }, key, 256);
+  return b64(bits);
+}
+function iguales(a, b) { if (a.length !== b.length) return false; let r = 0; for (let i = 0; i < a.length; i++) r |= a.charCodeAt(i) ^ b.charCodeAt(i); return r === 0; }
+
+/* lo que ve un cliente: la carta y solo los pedidos de su mesa */
+function vistaMesa(db, mesa) {
+  return {
+    local: db.local, mesas: db.mesas, carta: db.carta, v: db.v,
+    pedidos: db.pedidos.filter(p => p.mesa === mesa && !p.cobrado),
+    llamadas: db.llamadas.filter(l => l.mesa === mesa),
+  };
+}
+
 export class Restaurante extends DurableObject {
   async estado() {
     let db = await this.ctx.storage.get("db");
@@ -74,29 +98,109 @@ export class Restaurante extends DurableObject {
     }
     return db;
   }
+  async auth() { return (await this.ctx.storage.get("auth")) || { sesiones: {} }; }
+
+  async esPersonal(token) {
+    if (!token) return false;
+    const au = await this.auth();
+    const exp = au.sesiones?.[token];
+    return !!exp && exp > Date.now();
+  }
+
+  vista(db, quien) { return quien.staff ? db : vistaMesa(db, quien.mesa); }
 
   async fetch(req) {
     const url = new URL(req.url);
+    const token = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "") || url.searchParams.get("token") || "";
+    const staff = await this.esPersonal(token);
+    const mesa = String(parseInt(url.searchParams.get("mesa")) || 0);
+
     if (url.pathname.endsWith("/ws")) {
       if (req.headers.get("Upgrade") !== "websocket") return json({ error: "Se espera WebSocket" }, 426);
+      if (token && !staff) return json({ error: "Sesión vencida" }, 401);
       const [cliente, servidor] = Object.values(new WebSocketPair());
       this.ctx.acceptWebSocket(servidor);
-      servidor.send(JSON.stringify({ db: await this.estado() }));
+      servidor.serializeAttachment({ staff, token: staff ? token : "", mesa });
+      servidor.send(JSON.stringify({ db: this.vista(await this.estado(), { staff, mesa }) }));
       return new Response(null, { status: 101, webSocket: cliente });
     }
-    if (url.pathname.endsWith("/estado")) return json({ db: await this.estado() });
+    if (url.pathname.endsWith("/estado")) {
+      if (token && !staff) return json({ error: "Sesión vencida" }, 401);
+      return json({ db: this.vista(await this.estado(), { staff, mesa }) });
+    }
     if (req.method !== "POST") return json({ error: "Método no permitido" }, 405);
 
     let a;
     try { a = await req.json(); } catch { return json({ error: "JSON inválido" }, 400); }
+    if (url.pathname.endsWith("/auth")) return this.cuenta(a, token, staff);
+
+    if (!PUBLICAS.includes(a.tipo) && !staff) return json({ error: "Necesitas la contraseña del personal" }, 401);
     const db = await this.estado();
     const r = aplicar(db, a);
     if (r.error) return json(r, 400);
     db.v = (db.v || 0) + 1;
     await this.ctx.storage.put("db", db);
-    const msg = JSON.stringify({ db });
-    for (const ws of this.ctx.getWebSockets()) { try { ws.send(msg); } catch {} }
-    return json({ ok: true, ...r, db });
+    this.repartir(db);
+    return json({ ok: true, ...r, db: this.vista(db, { staff, mesa: String(a.mesa ?? "") }) });
+  }
+
+  repartir(db) {
+    for (const ws of this.ctx.getWebSockets()) {
+      try { const q = ws.deserializeAttachment() || {}; ws.send(JSON.stringify({ db: this.vista(db, q) })); } catch {}
+    }
+  }
+
+  async cuenta(a, token, staff) {
+    const au = await this.auth();
+    const ahora = Date.now();
+    for (const [t, exp] of Object.entries(au.sesiones || {})) if (exp < ahora) delete au.sesiones[t];
+
+    if (a.tipo === "estado") return json({ tieneClave: !!au.hash, personal: staff });
+
+    if (a.tipo === "crear") {
+      if (au.hash) return json({ error: "Este restaurante ya tiene contraseña" }, 403);
+      const clave = String(a.clave || "");
+      if (clave.length < 6) return json({ error: "Usa al menos 6 caracteres" }, 400);
+      au.salt = aleatorio(16); au.hash = await hashClave(clave, au.salt);
+      const t = aleatorio(24); au.sesiones = { [t]: ahora + DIAS_SESION * 864e5 };
+      await this.ctx.storage.put("auth", au);
+      return json({ ok: true, token: t });
+    }
+
+    if (a.tipo === "entrar") {
+      if (!au.hash) return json({ error: "Aún no hay contraseña" }, 400);
+      if (au.bloqueo && au.bloqueo > ahora) return json({ error: `Demasiados intentos. Prueba en ${Math.ceil((au.bloqueo - ahora) / 60000)} min` }, 429);
+      const ok = iguales(await hashClave(String(a.clave || ""), au.salt), au.hash);
+      if (!ok) {
+        au.fallos = (au.fallos || 0) + 1;
+        if (au.fallos >= 5) { au.bloqueo = ahora + 5 * 60000; au.fallos = 0; }
+        await this.ctx.storage.put("auth", au);
+        return json({ error: "Contraseña incorrecta" }, 401);
+      }
+      au.fallos = 0; au.bloqueo = 0;
+      const t = aleatorio(24); au.sesiones[t] = ahora + DIAS_SESION * 864e5;
+      await this.ctx.storage.put("auth", au);
+      return json({ ok: true, token: t });
+    }
+
+    if (a.tipo === "salir") {
+      if (token) delete au.sesiones[token];
+      await this.ctx.storage.put("auth", au);
+      return json({ ok: true });
+    }
+
+    if (a.tipo === "cambiar") {
+      if (!staff) return json({ error: "Necesitas la contraseña del personal" }, 401);
+      if (!iguales(await hashClave(String(a.actual || ""), au.salt), au.hash)) return json({ error: "La contraseña actual no es correcta" }, 401);
+      const nueva = String(a.nueva || "");
+      if (nueva.length < 6) return json({ error: "Usa al menos 6 caracteres" }, 400);
+      au.salt = aleatorio(16); au.hash = await hashClave(nueva, au.salt);
+      au.sesiones = { [token]: ahora + DIAS_SESION * 864e5 }; // cierra la sesión en los demás equipos
+      await this.ctx.storage.put("auth", au);
+      for (const ws of this.ctx.getWebSockets()) { const q = ws.deserializeAttachment() || {}; if (q.staff && q.token !== token) try { ws.close(4001, "Contraseña cambiada"); } catch {} }
+      return json({ ok: true });
+    }
+    return json({ error: "Acción desconocida" }, 400);
   }
 
   webSocketMessage(ws, m) { if (m === "ping") ws.send("pong"); }

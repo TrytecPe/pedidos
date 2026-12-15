@@ -10,4 +10,4 @@ Pedidos desde la mesa con un toque NFC. El cliente toca el sticker de su mesa, v
 - El servidor (`api/`) es un Worker de Cloudflare con un Durable Object por restaurante: guarda carta, mesas y pedidos, y los reparte en tiempo real por WebSocket.
 - Publicar el servidor: `cd api` y `npx wrangler deploy`.
 
-Restaurante ficticio de ejemplo («La Ola Cevichería»). Las pantallas del personal aún no tienen contraseña.
+Restaurante ficticio de ejemplo («La Ola Cevichería»). Las pantallas del personal piden contraseña: la primera vez se crea desde la misma pantalla; se cambia en «Carta». El cliente solo ve la carta y los pedidos de su mesa.

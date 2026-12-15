@@ -12,38 +12,114 @@ const ESTADOS = ["nuevo", "prep", "listo", "entregado"];
 const ETIQ = { nuevo: "Recibido", prep: "Preparando", listo: "Listo", entregado: "En tu mesa" };
 
 /* ---------- servidor (Cloudflare) ---------- */
-const API = "https://trytec-pedidos-api.bahiadecuba.workers.dev/r/la-ola-cevicheria";
+const RESTAURANTE = new URLSearchParams(location.search).get("r") || "la-ola-cevicheria";
+const SERVIDOR = location.hostname === "localhost" ? "http://localhost:8787" : "https://trytec-pedidos-api.bahiadecuba.workers.dev";
+const API = SERVIDOR + "/r/" + RESTAURANTE;
 let DB = null;
 let conectado = false;
 function load() { return DB; }
 
+const TOKEN_KEY = KEY + "-sesion-" + API.split("/r/")[1];
+let token = localStorage.getItem(TOKEN_KEY) || "";
+const PERSONAL = ["cocina", "barra", "caja", "carta"];
+const esPersonal = () => PERSONAL.includes(ruta().vista);
+function modo() { const r = ruta(); return esPersonal() ? "personal" : "mesa:" + (r.mesa || 0); }
+function params() { return esPersonal() ? "?token=" + encodeURIComponent(token) : "?mesa=" + (ruta().mesa || 0); }
+function cabeceras() { const h = { "Content-Type": "application/json" }; if (esPersonal() && token) h.Authorization = "Bearer " + token; return h; }
+function sesionVencida() { token = ""; localStorage.removeItem(TOKEN_KEY); DB = null; try { ws?.close(); } catch (e) {} render(); }
+
 async function accion(tipo, datos = {}) {
   try {
-    const r = await fetch(API + "/accion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo, ...datos }) });
+    const r = await fetch(API + "/accion", { method: "POST", headers: cabeceras(), body: JSON.stringify({ tipo, ...datos }) });
     const j = await r.json();
+    if (r.status === 401 && esPersonal()) { aviso("Vuelve a ingresar la contraseña"); sesionVencida(); return null; }
     if (j.db) { DB = j.db; revisarNuevos(); render(); }
     if (!r.ok) { aviso(j.error || "No se pudo guardar"); return null; }
     return j;
   } catch (e) { aviso("Sin conexión. Revisa tu internet"); return null; }
 }
 
-let ws, espera = 1000;
+let ws, espera = 1000, modoWs = "";
 function conectar() {
-  try { ws = new WebSocket(API.replace(/^http/, "ws") + "/ws"); } catch (e) { return reintentar(); }
+  if (esPersonal() && !token) return;           // sin contraseña no se conecta al personal
+  modoWs = modo();
+  try { ws = new WebSocket(API.replace(/^http/, "ws") + "/ws" + params()); } catch (e) { return reintentar(); }
+  const este = ws;
   ws.onopen = () => { conectado = true; espera = 1000; };
   ws.onmessage = e => {
-    if (e.data === "pong") return;
+    if (e.data === "pong" || este !== ws) return;
     const m = JSON.parse(e.data);
     if (m.db && (!DB || (m.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = m.db; revisarNuevos(primera); render(true); }
   };
-  ws.onclose = () => { conectado = false; reintentar(); };
-  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+  ws.onclose = ev => {
+    if (este !== ws) return;
+    conectado = false;
+    if (ev.code === 4001) { aviso("La contraseña cambió. Ingresa de nuevo"); return sesionVencida(); }
+    reintentar();
+  };
+  ws.onerror = () => { try { este.close(); } catch (e) {} };
 }
-function reintentar() { setTimeout(conectar, espera); espera = Math.min(espera * 2, 15000); }
+function reintentar() { setTimeout(() => { if (!conectado) conectar(); }, espera); espera = Math.min(espera * 2, 15000); }
+function reconectar() { DB = null; vistos = {}; conectado = false; const viejo = ws; ws = null; try { viejo?.close(); } catch (e) {} traer(); conectar(); }
 async function traer() {
-  try { const j = await (await fetch(API + "/estado")).json(); if (j.db && (!DB || (j.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = j.db; revisarNuevos(primera); render(true); } } catch (e) {}
+  if (esPersonal() && !token) return;
+  try {
+    const r = await fetch(API + "/estado" + params(), { headers: cabeceras() });
+    if (r.status === 401 && esPersonal()) return sesionVencida();
+    const j = await r.json();
+    if (j.db && (!DB || (j.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = j.db; revisarNuevos(primera); render(true); }
+  } catch (e) {}
 }
 setInterval(() => { if (!conectado) traer(); else try { ws.send("ping"); } catch (e) {} }, 20000);
+
+/* ---------- ingreso del personal ---------- */
+let authInfo = null;
+async function pedirAuth(datos) {
+  try { const r = await fetch(API + "/auth", { method: "POST", headers: cabeceras(), body: JSON.stringify(datos) }); return { ok: r.ok, ...(await r.json()) }; }
+  catch (e) { return { ok: false, error: "Sin conexión. Revisa tu internet" }; }
+}
+async function revisarAuth() { authInfo = await pedirAuth({ tipo: "estado" }); render(); }
+
+function vIngreso() {
+  if (!authInfo) { revisarAuth(); return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; }
+  if (authInfo.tieneClave === undefined) return `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC">${esc(authInfo.error || "No se pudo conectar")}<br><button class="btn primary" style="margin-top:16px" onclick="authInfo=null;render()">Reintentar</button></div></div>`;
+  const nueva = !authInfo.tieneClave;
+  return `<div class="night" style="display:grid;place-items:center;padding:24px">
+    <form class="tap login" onsubmit="event.preventDefault();ingresar(${nueva})" style="width:100%;max-width:380px;position:relative;z-index:1">
+      <div style="margin-bottom:22px">${logo("Personal")}</div>
+      <h3>${nueva ? "Crea la contraseña del personal" : "Ingreso del personal"}</h3>
+      <p>${nueva ? "Es la que usarán cocina, barra y caja. Mínimo 6 caracteres." : "Cocina, barra, caja y carta."}</p>
+      <input class="name-in" id="clave" type="password" autocomplete="${nueva ? "new-password" : "current-password"}" placeholder="Contraseña" required minlength="${nueva ? 6 : 1}">
+      ${nueva ? `<input class="name-in" id="clave2" type="password" autocomplete="new-password" placeholder="Repite la contraseña" required minlength="6">` : ""}
+      <p id="err" style="color:#FFB4A8;min-height:20px;margin:0 0 10px"></p>
+      <button class="btn primary big" type="submit">${nueva ? "Guardar y entrar" : "Entrar"}</button>
+      <button class="btn ghost big" type="button" onclick="go('')" style="color:#A9B3CC">Volver</button>
+    </form></div>`;
+}
+async function ingresar(nueva) {
+  const clave = document.getElementById("clave").value;
+  const err = document.getElementById("err");
+  if (nueva && clave !== document.getElementById("clave2").value) { err.textContent = "Las contraseñas no coinciden"; return; }
+  err.textContent = "Revisando…";
+  const r = await pedirAuth({ tipo: nueva ? "crear" : "entrar", clave });
+  if (!r.ok || !r.token) { err.textContent = r.error || "No se pudo entrar"; if (r.error?.includes("ya tiene")) { authInfo = null; render(); } return; }
+  token = r.token; localStorage.setItem(TOKEN_KEY, token); authInfo = null;
+  reconectar(); render();
+}
+async function salir() {
+  if (!confirm("¿Cerrar sesión en este equipo?")) return;
+  await pedirAuth({ tipo: "salir" });
+  sesionVencida(); go("");
+}
+async function cambiarClave() {
+  const actual = document.getElementById("ca").value, nueva = document.getElementById("cn").value;
+  if (nueva.length < 6) { aviso("La nueva contraseña debe tener al menos 6 caracteres"); return; }
+  if (nueva !== document.getElementById("cn2").value) { aviso("Las contraseñas nuevas no coinciden"); return; }
+  const r = await pedirAuth({ tipo: "cambiar", actual, nueva });
+  if (!r.ok) { aviso(r.error || "No se pudo cambiar"); return; }
+  ["ca", "cn", "cn2"].forEach(id => document.getElementById(id).value = "");
+  aviso("Contraseña cambiada. Los demás equipos deben ingresar de nuevo");
+}
 
 /* ---------- datos ---------- */
 const soles = n => "S/ " + n.toFixed(2);
@@ -72,6 +148,7 @@ const I = {
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
   play: '<path d="M7 4l13 8-13 8z"/>',
+  salir: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l-5-5 5-5M5 12h11"/>',
 };
 const ic = (n, cls = "i") => `<svg class="${cls}" viewBox="0 0 24 24">${I[n]}</svg>`;
 const SIMBOLO = `<svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="17" fill="#2E5BFF"/><path d="M20 31 A13 13 0 0 1 33 44" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/><path d="M20 20 A24 24 0 0 1 44 44" fill="none" stroke="#fff" stroke-width="5.5" stroke-linecap="round"/><circle cx="21" cy="43" r="5.5" fill="#C5F23D"/></svg>`;
@@ -206,7 +283,7 @@ function navPersonal(db, activo, oscuro) {
   const enCola = dest => db.pedidos.filter(p => !p.cobrado && p.est[dest] === "nuevo").length;
   const llamadas = db.llamadas.length;
   const b = (v, icn, t, n) => `<button class="${activo === v ? "on" : ""}" onclick="go('${v}')">${ic(icn)}${t}${n ? `<span class="dotn">${n}</span>` : ""}</button>`;
-  return `<div class="${oscuro ? "s-nav" : "a-nav"}">${b("cocina", "cocina", "Cocina", enCola("cocina"))}${b("barra", "barra", "Barra", enCola("barra"))}${b("caja", "caja", "Caja", llamadas)}${b("carta", "carta", "Carta")}</div>`;
+  return `<div class="${oscuro ? "s-nav" : "a-nav"}">${b("cocina", "cocina", "Cocina", enCola("cocina"))}${b("barra", "barra", "Barra", enCola("barra"))}${b("caja", "caja", "Caja", llamadas)}${b("carta", "carta", "Carta")}<button onclick="salir()" title="Cerrar sesión">${ic("salir")}Salir</button></div>`;
 }
 
 function vEstacion(db, dest) {
@@ -294,7 +371,7 @@ function vCaja(db) {
 }
 
 function vCarta(db) {
-  const base = location.origin + location.pathname;
+  const base = location.href.split("#")[0];
   const top = Object.entries(db.vendidos).sort((a, b) => b[1] - a[1]).slice(0, 5);
   return `<div class="admin"><div class="a-top">${logo(esc(db.local.nombre))}${navPersonal(db, "carta")}</div>
   <div class="a-body">
@@ -344,6 +421,15 @@ function vCarta(db) {
           <h3>Links de los stickers</h3>
           <p>Cada link va grabado en el sticker NFC de su mesa y en su QR.</p>
           <ul class="links">${Array.from({ length: db.mesas }, (_, k) => { const u = `${base}#mesa/${k + 1}`; return `<li><b>Mesa ${k + 1}</b><code>${esc(u)}</code><button class="del" aria-label="Copiar link de la mesa ${k + 1}" onclick="copiar('${esc(u)}')">${ic("copy")}</button></li>`; }).join("")}</ul>
+        </div>
+
+        <div class="card form">
+          <h3>Contraseña del personal</h3>
+          <p>Al cambiarla, los demás equipos tendrán que ingresar de nuevo.</p>
+          <label>Contraseña actual<input id="ca" type="password" autocomplete="current-password"></label>
+          <label>Nueva contraseña<input id="cn" type="password" autocomplete="new-password" minlength="6"></label>
+          <label>Repite la nueva<input id="cn2" type="password" autocomplete="new-password" minlength="6"></label>
+          <button class="btn line big" onclick="cambiarClave()">Cambiar contraseña</button>
         </div>
 
         <div class="card">
@@ -445,6 +531,7 @@ function render(desdeOtraPestana) {
   const app = document.getElementById("app");
   if (document.querySelector(".sheet-bg")) return;
   if (desdeOtraPestana && document.activeElement?.matches("input,textarea,select")) return;
+  if (esPersonal() && !token) { app.innerHTML = vIngreso(); document.body.style.background = "#070D1F"; document.title = "Ingreso del personal"; return; }
   const db = load();
   if (!db) { app.innerHTML = `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; return; }
   const y = window.scrollY;
@@ -459,7 +546,7 @@ function render(desdeOtraPestana) {
   window.scrollTo(0, y);
 }
 
-window.addEventListener("hashchange", () => { carrito = {}; window._obs = ""; window.scrollTo(0, 0); render(); });
+window.addEventListener("hashchange", () => { carrito = {}; window._obs = ""; window.scrollTo(0, 0); authInfo = null; if (modo() !== modoWs) reconectar(); render(); });
 setInterval(() => { if (["cocina", "barra", "caja"].includes(ruta().vista)) render(true); }, 15000);
 render();
 traer();
