@@ -2,8 +2,8 @@
    Trytec Pedidos
    Cliente:   #mesa/5   (link que se graba en el sticker NFC de cada mesa)
    Personal:  #cocina · #barra · #caja · #carta
-   Por ahora los datos viven en este navegador (localStorage) y se
-   sincronizan entre pestañas. Restaurante ficticio de ejemplo.
+   Los datos viven en un servidor de Cloudflare y llegan en tiempo real
+   a todas las pantallas. Restaurante ficticio de ejemplo.
    ========================================================= */
 
 const KEY = "trytec-pedidos-v3";
@@ -11,42 +11,41 @@ const COLORES = ["#0B1530", "#2E5BFF", "#0E5E6F", "#7A1F2B", "#1F2937", "#14532D
 const ESTADOS = ["nuevo", "prep", "listo", "entregado"];
 const ETIQ = { nuevo: "Recibido", prep: "Preparando", listo: "Listo", entregado: "En tu mesa" };
 
-const INICIAL = () => ({
-  local: { nombre: "La Ola Cevichería", sub: "Cocina marina · Miraflores", iniciales: "LO", color: "#0B1530" },
-  mesas: 12,
-  carta: [
-    { id: "e1", cat: "Entradas", n: "Leche de tigre", d: "Clásica, con chicharrón de pota", p: 18, dest: "cocina" },
-    { id: "e2", cat: "Entradas", n: "Causa limeña", d: "Rellena de pollo y palta", p: 22, dest: "cocina" },
-    { id: "e3", cat: "Entradas", n: "Choritos a la chalaca", d: "Media docena", p: 24, dest: "cocina" },
-    { id: "e4", cat: "Entradas", n: "Tiradito al ají amarillo", d: "Láminas de pescado en crema de ají", p: 32, dest: "cocina" },
-    { id: "f1", cat: "Fondos", n: "Ceviche clásico", d: "Pescado del día, camote y choclo", p: 38, dest: "cocina" },
-    { id: "f2", cat: "Fondos", n: "Arroz con mariscos", d: "Con salsa criolla", p: 42, dest: "cocina" },
-    { id: "f3", cat: "Fondos", n: "Jalea mixta", d: "Para compartir", p: 48, dest: "cocina" },
-    { id: "f4", cat: "Fondos", n: "Chicharrón de pescado", d: "Con yuca frita y sarsa", p: 36, dest: "cocina" },
-    { id: "f5", cat: "Fondos", n: "Lomo saltado", d: "Con papas fritas y arroz", p: 39, dest: "cocina", agotado: true },
-    { id: "b1", cat: "Bebidas", n: "Chicha morada", d: "Jarra de 1 litro", p: 16, dest: "barra" },
-    { id: "b2", cat: "Bebidas", n: "Limonada frozen", d: "Vaso grande", p: 12, dest: "barra" },
-    { id: "b3", cat: "Bebidas", n: "Inca Kola 500 ml", d: "Helada", p: 7, dest: "barra" },
-    { id: "b4", cat: "Bebidas", n: "Agua mineral", d: "Sin gas, 625 ml", p: 5, dest: "barra" },
-    { id: "t1", cat: "Tragos", n: "Pisco sour", d: "Clásico, con pisco quebranta", p: 22, dest: "barra" },
-    { id: "t2", cat: "Tragos", n: "Chilcano de maracuyá", d: "Pisco, ginger ale y maracuyá", p: 20, dest: "barra" },
-    { id: "t3", cat: "Tragos", n: "Cerveza Cusqueña", d: "Botella de 620 ml", p: 14, dest: "barra" },
-    { id: "p1", cat: "Postres", n: "Suspiro limeño", d: "Receta de la casa", p: 14, dest: "cocina" },
-    { id: "p2", cat: "Postres", n: "Picarones", d: "Con miel de chancaca", p: 15, dest: "cocina" },
-  ],
-  pedidos: [],
-  llamadas: [],
-  cobrado: 0,
-  mesasCobradas: 0,
-  vendidos: {},
-});
+/* ---------- servidor (Cloudflare) ---------- */
+const API = "https://trytec-pedidos-api.bahiadecuba.workers.dev/r/la-ola-cevicheria";
+let DB = null;
+let conectado = false;
+function load() { return DB; }
+
+async function accion(tipo, datos = {}) {
+  try {
+    const r = await fetch(API + "/accion", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ tipo, ...datos }) });
+    const j = await r.json();
+    if (j.db) { DB = j.db; revisarNuevos(); render(); }
+    if (!r.ok) { aviso(j.error || "No se pudo guardar"); return null; }
+    return j;
+  } catch (e) { aviso("Sin conexión. Revisa tu internet"); return null; }
+}
+
+let ws, espera = 1000;
+function conectar() {
+  try { ws = new WebSocket(API.replace(/^http/, "ws") + "/ws"); } catch (e) { return reintentar(); }
+  ws.onopen = () => { conectado = true; espera = 1000; };
+  ws.onmessage = e => {
+    if (e.data === "pong") return;
+    const m = JSON.parse(e.data);
+    if (m.db && (!DB || (m.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = m.db; revisarNuevos(primera); render(true); }
+  };
+  ws.onclose = () => { conectado = false; reintentar(); };
+  ws.onerror = () => { try { ws.close(); } catch (e) {} };
+}
+function reintentar() { setTimeout(conectar, espera); espera = Math.min(espera * 2, 15000); }
+async function traer() {
+  try { const j = await (await fetch(API + "/estado")).json(); if (j.db && (!DB || (j.db.v || 0) >= (DB.v || 0))) { const primera = !DB; DB = j.db; revisarNuevos(primera); render(true); } } catch (e) {}
+}
+setInterval(() => { if (!conectado) traer(); else try { ws.send("ping"); } catch (e) {} }, 20000);
 
 /* ---------- datos ---------- */
-function load() {
-  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && d.carta) return d; } catch (e) {}
-  const d = INICIAL(); localStorage.setItem(KEY, JSON.stringify(d)); return d;
-}
-function save(db) { localStorage.setItem(KEY, JSON.stringify(db)); render(); }
 const soles = n => "S/ " + n.toFixed(2);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const minutos = t => Math.floor((Date.now() - t) / 60000);
@@ -266,9 +265,9 @@ function vCaja(db) {
   <div class="a-body">
     <div class="a-head"><div><h1>Caja y salón</h1><p>Mesas abiertas, avisos de las mesas y cobro.</p></div><span class="badge gray">${hora(Date.now())}</span></div>
 
-    ${db.llamadas.length ? `<div class="calls">${db.llamadas.map((l, k) => `
+    ${db.llamadas.length ? `<div class="calls">${db.llamadas.map(l => `
       <div class="call"><div><b>Mesa ${esc(l.mesa)} ${l.tipo === "cuenta" ? "pide la cuenta" : "llama al mozo"}</b><small>${hace(l.t)}${l.tipo === "cuenta" ? " · Total " + soles((mesas[l.mesa] || []).reduce((a, p) => a + totalPedido(p), 0)) : ""}</small></div>
-      <button class="btn primary sm" onclick="atender(${k})">Atendido</button></div>`).join("")}</div>` : ""}
+      <button class="btn primary sm" onclick="atender('${esc(l.mesa)}','${l.tipo}')">Atendido</button></div>`).join("")}</div>` : ""}
 
     <div class="stats">
       <div class="stat"><small>Mesas abiertas</small><b>${Object.keys(mesas).length}</b></div>
@@ -370,74 +369,38 @@ function cambiar(id, d, enHoja) {
 }
 function cerrar() { const s = document.getElementById("sheet"); if (s) s.innerHTML = ""; render(); }
 
-function enviar() {
-  const db = load();
+async function enviar() {
   const mesa = ruta().mesa;
   const nombre = document.getElementById("nombre").value.trim();
   sessionStorage.setItem(KEY + "-nombre", nombre);
-  const items = Object.entries(carrito).map(([id, q]) => { const i = plato(db, id); return { id, n: i.n, p: i.p, dest: i.dest, q }; });
-  const est = {}; items.forEach(i => { est[i.dest] = "nuevo"; });
-  db.pedidos.push({ id: "p" + Date.now(), num: db.pedidos.length + 1, mesa, nombre, t: Date.now(), obs: document.getElementById("obs").value.trim(), items, est, cobrado: false });
+  const datos = { mesa, nombre, obs: document.getElementById("obs").value.trim(), items: Object.entries(carrito).map(([id, q]) => ({ id, q })) };
+  const btn = document.querySelector(".sheet .btn.primary"); if (btn) { btn.disabled = true; btn.textContent = "Enviando…"; }
+  const r = await accion("enviar", datos);
+  if (!r) { if (btn) { btn.disabled = false; btn.textContent = "Enviar a cocina"; } return; }
   carrito = {}; window._obs = "";
   document.getElementById("sheet").innerHTML = "";
-  save(db);
+  render();
   aviso("Pedido enviado. Ya lo están viendo en cocina");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
-function llamar(mesa, tipo) {
-  const db = load();
-  if (db.llamadas.some(l => l.mesa === mesa && l.tipo === tipo)) return;
-  db.llamadas.push({ mesa, tipo, t: Date.now() });
-  save(db);
-  aviso(tipo === "cuenta" ? "Listo, te traen la cuenta" : "Listo, el mozo ya viene");
+async function llamar(mesa, tipo) {
+  if (DB.llamadas.some(l => l.mesa === mesa && l.tipo === tipo)) return;
+  if (await accion("llamar", { mesa, llamada: tipo })) aviso(tipo === "cuenta" ? "Listo, te traen la cuenta" : "Listo, el mozo ya viene");
 }
-
-function mover(pid, dest) {
-  const db = load();
-  const p = db.pedidos.find(x => x.id === pid); if (!p) return;
-  const k = ESTADOS.indexOf(p.est[dest]);
-  if (k < 3) p.est[dest] = ESTADOS[k + 1];
-  save(db);
-}
-
-function atender(k) { const db = load(); db.llamadas.splice(k, 1); save(db); }
-
-function cobrar(mesa) {
-  const db = load();
-  let tot = 0;
-  db.pedidos.forEach(p => {
-    if (p.mesa === mesa && !p.cobrado) {
-      p.cobrado = true; tot += totalPedido(p);
-      p.items.forEach(i => { db.vendidos[i.n] = (db.vendidos[i.n] || 0) + i.q; });
-    }
-  });
-  db.llamadas = db.llamadas.filter(l => l.mesa !== mesa);
-  db.cobrado += tot; db.mesasCobradas += 1;
-  save(db);
-  aviso(`Mesa ${mesa} cobrada (${soles(tot)}) y libre`);
-}
-
-function editar(id, campo, valor) { const db = load(); const i = db.carta.find(x => x.id === id); if (!i) return; i[campo] = valor; save(db); }
-function borrar(id) {
-  const db = load(); const i = db.carta.find(x => x.id === id);
-  if (!i || !confirm(`¿Borrar «${i.n}» de la carta?`)) return;
-  db.carta = db.carta.filter(x => x.id !== id); save(db);
-}
-function agregar() {
+function mover(id, dest) { accion("mover", { id, dest }); }
+function atender(mesa, tipo) { accion("atender", { mesa, llamada: tipo }); }
+async function cobrar(mesa) { const r = await accion("cobrar", { mesa }); if (r) aviso(`Mesa ${mesa} cobrada (${soles(r.total)}) y libre`); }
+function editar(id, campo, valor) { accion("editar", { id, campo, valor }); }
+function borrar(id) { const i = DB.carta.find(x => x.id === id); if (i && confirm(`¿Borrar «${i.n}» de la carta?`)) accion("borrar", { id }); }
+async function agregar() {
   const v = id => document.getElementById(id).value.trim();
-  const n = v("nn"), p = parseFloat(v("np")), c = v("nc") || "Otros";
+  const n = v("nn"), p = parseFloat(v("np"));
   if (!n || !(p >= 0)) { aviso("Pon al menos nombre y precio"); return; }
-  const db = load();
-  db.carta.push({ id: "x" + Date.now(), cat: c, n, d: v("nd"), p, dest: document.getElementById("ns").value });
-  save(db); aviso(`«${n}» agregado a la carta`);
+  if (await accion("agregar", { n, d: v("nd"), p, cat: v("nc") || "Otros", dest: document.getElementById("ns").value })) aviso(`«${n}» agregado a la carta`);
 }
-function editarLocal(campo, valor) {
-  const db = load(); db.local[campo] = valor;
-  if (campo === "nombre") db.local.iniciales = valor.replace(/^(la|el|los|las)\s+/i, "").split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase() || "R";
-  save(db);
-}
-function editarMesas(n) { const db = load(); db.mesas = Math.min(60, Math.max(1, n || 1)); save(db); }
+function editarLocal(campo, valor) { accion("local", { campo, valor }); }
+function editarMesas(n) { accion("local", { campo: "mesas", valor: n }); }
 function copiar(t) { navigator.clipboard?.writeText(t).then(() => aviso("Link copiado"), () => aviso(t)); }
 
 function aviso(t) {
@@ -483,6 +446,7 @@ function render(desdeOtraPestana) {
   if (document.querySelector(".sheet-bg")) return;
   if (desdeOtraPestana && document.activeElement?.matches("input,textarea,select")) return;
   const db = load();
+  if (!db) { app.innerHTML = `<div class="night" style="display:grid;place-items:center"><div style="text-align:center;color:#A9B3CC"><span class="ripple" style="display:block;margin:0 auto 22px"></span>Conectando…</div></div>`; return; }
   const y = window.scrollY;
   app.innerHTML =
     r.vista === "mesa" ? vMesa(db, r.mesa) :
@@ -496,7 +460,7 @@ function render(desdeOtraPestana) {
 }
 
 window.addEventListener("hashchange", () => { carrito = {}; window._obs = ""; window.scrollTo(0, 0); render(); });
-window.addEventListener("storage", e => { if (e.key === KEY || e.key === null) { revisarNuevos(); render(true); } });
 setInterval(() => { if (["cocina", "barra", "caja"].includes(ruta().vista)) render(true); }, 15000);
-revisarNuevos(true);
 render();
+traer();
+conectar();
