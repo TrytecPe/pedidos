@@ -271,3 +271,70 @@ textarea.obs:focus{outline:none;border-color:var(--azul);box-shadow:0 0 0 3px co
 
 .toast{position:fixed;top:18px;left:50%;transform:translateX(-50%);background:var(--noche);color:#fff;padding:12px 18px;border-radius:999px;font-size:14px;font-weight:600;z-index:50;display:flex;align-items:center;gap:10px;box-shadow:0 12px 30px rgba(7,13,31,.35);animation:up .25s ease;--tx:-50%}
 .toast i{width:8px;height:8px;border-radius:50%;background:var(--lima)}
+
+/* =========================================================
+   v3 — sistema en uso (sin modo demo)
+   ========================================================= */
+/* Barra del personal (oscura, para cocina/barra) */
+.staff-top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding-bottom:16px;border-bottom:1px solid var(--linea);margin-bottom:18px}
+.staff-top .tt-logo{color:#fff}
+.s-nav{display:flex;gap:4px;background:rgba(255,255,255,.05);border:1px solid var(--linea);border-radius:999px;padding:4px;flex-wrap:wrap}
+.s-nav button{padding:8px 14px;border-radius:999px;font-size:14px;font-weight:600;color:var(--texto-2);display:flex;align-items:center;gap:6px}
+.s-nav button svg{width:16px;height:16px}
+.s-nav button.on{background:var(--azul);color:#fff}
+.s-nav .dotn{min-width:20px;height:20px;border-radius:99px;background:var(--lima);color:var(--noche);font-size:12px;display:grid;place-items:center;padding:0 5px}
+.clock{font-family:var(--display);font-weight:600;font-size:22px;color:#fff;letter-spacing:-.02em}
+.kds-bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+
+/* Tablero en 3 columnas */
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;align-items:start}
+.col{background:rgba(17,29,63,.35);border:1px solid var(--linea);border-radius:22px;padding:12px;min-height:60vh}
+.col-h{display:flex;justify-content:space-between;align-items:center;padding:4px 6px 12px;font-family:var(--display);font-weight:600;color:#fff;font-size:16px}
+.col-h span{font-size:13px;color:var(--texto-2);border:1px solid var(--linea);border-radius:99px;padding:2px 10px}
+.col-h i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px;vertical-align:1px}
+.col .tk{margin-bottom:12px}
+.col-empty{color:var(--texto-2);font-size:13px;text-align:center;padding:30px 10px;border:1px dashed var(--linea);border-radius:16px}
+.tk.listo{border-color:rgba(197,242,61,.35)}
+.tk .who{color:var(--azul-claro)}
+@media(max-width:1000px){.cols{grid-template-columns:1fr}.col{min-height:0}}
+
+/* Pantalla de inicio de turno (activa el sonido) */
+.shift{min-height:70vh;display:grid;place-items:center;text-align:center}
+.shift h2{color:#fff;font-size:30px;margin:18px 0 6px}
+.shift p{color:var(--texto-2);margin-bottom:22px}
+.shift .ic{width:70px;height:70px;border-radius:22px;background:var(--azul);color:#fff;display:grid;place-items:center;margin:0 auto}
+.shift .ic svg{width:34px;height:34px}
+
+/* Avisos de mesa (mozo / cuenta) */
+.calls{display:grid;gap:10px;margin-bottom:20px}
+.call{display:flex;justify-content:space-between;align-items:center;gap:12px;background:#fff;border:1px solid #FBE3A6;box-shadow:0 0 0 4px #FFF8E6;border-radius:18px;padding:14px 16px}
+.call b{font-family:var(--display);font-weight:600;font-size:17px}
+.call small{display:block;color:var(--grafito)}
+
+/* Cliente: acciones de mesa */
+.c-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:16px 16px 0}
+.c-act{display:flex;align-items:center;gap:10px;background:#fff;border:1px solid var(--line);border-radius:18px;padding:12px 14px;text-align:left;font-weight:600;font-size:14px}
+.c-act span.ic{width:36px;height:36px;border-radius:12px;background:var(--nube);display:grid;place-items:center;color:var(--azul);flex:none}
+.c-act small{display:block;font-weight:400;color:var(--grafito);font-size:12px}
+.c-act.sent{border-color:rgba(46,91,255,.35);background:#F5F7FF}
+.c-act.sent span.ic{background:var(--azul);color:#fff}
+.c-total{display:flex;justify-content:space-between;align-items:center;margin:12px 16px 0;padding:12px 16px;border-radius:16px;background:var(--noche);color:#fff;font-family:var(--display);font-weight:600}
+.c-total b{color:var(--lima)}
+.prog4{grid-template-columns:repeat(4,1fr)}
+.steps-l{display:grid;grid-template-columns:repeat(4,1fr);font-size:11px;color:var(--grafito);margin-top:-4px;margin-bottom:8px}
+.steps-l span.on{color:var(--noche);font-weight:600}
+
+/* Sin mesa: bienvenida del restaurante */
+.welcome{min-height:100vh;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;padding:30px 22px;background:var(--brand);color:var(--brand-text);position:relative;overflow:hidden}
+.welcome::before{content:"";position:absolute;width:520px;height:520px;border-radius:50%;top:-200px;right:-200px;background:radial-gradient(circle,rgba(46,91,255,.45),transparent 65%);filter:blur(30px)}
+.welcome > *{position:relative}
+.welcome .c-logo{width:76px;height:76px;font-size:28px;border-radius:22px}
+.welcome h1{font-size:30px;margin:18px 0 6px}
+.welcome p{opacity:.75;max-width:320px}
+.welcome .ripple{margin:42px auto 16px}
+.welcome .staff-link{position:absolute;bottom:22px;font-size:13px;opacity:.55;text-decoration:underline}
+.welcome .powered{color:inherit;opacity:.6}
+
+/* Hoja de nombre */
+.name-in{width:100%;border:1px solid #D3D8E4;border-radius:14px;padding:14px;font-size:16px;background:#fff;margin:6px 0 14px}
+.name-in:focus{outline:none;border-color:var(--azul);box-shadow:0 0 0 3px color-mix(in srgb,var(--azul) 18%,transparent)}
